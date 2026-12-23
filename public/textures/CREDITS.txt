@@ -1,0 +1,4 @@
+Textures from Poly Haven (https://polyhaven.com), licensed CC0 (public domain).
+- wall-*: "Concrete Wall 008" by Charlotte Baglioni (photography) and Dario Barresi (processing)
+- floor-wear-*: "Concrete Floor Worn 001" by Dimitrios Savva (photography) and Rico Cilliers (processing)
+Resized and re-compressed for the web. No attribution is required; credited here as thanks.

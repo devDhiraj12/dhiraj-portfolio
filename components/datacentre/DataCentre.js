@@ -6,6 +6,7 @@ import { EffectComposer, Bloom, Vignette, Noise } from "@react-three/postprocess
 import * as THREE from "three";
 import { STOPS, BAYS, scrollToParam, dcStore, getVH } from "./stops";
 import { profile } from "@/data/profile";
+import { makeCanvas, toTexture, tiled, useGlassSmudges, rackFrontMaps, useBrushedMetal, useScannedConcrete, useFloorMaps, PerforatedTiles, ContactShadows, LightBeams, Dust, FloorMist } from "./fx";
 
 /* ================= layout constants ================= */
 
@@ -108,7 +109,20 @@ function drawRackFront(g, w, h) {
 /* ================= racks with live LEDs ================= */
 
 function Racks({ lite }) {
-  const rackTex = useCanvasTexture(256, 640, drawRackFront);
+  // rack front: painted once, plus gloss and bump maps made from the same layout
+  const front = useMemo(() => {
+    const c = makeCanvas(256, 640);
+    const g = c.getContext("2d");
+    drawRackFront(g, 256, 640);
+    // grime gathers at the bottom of each cabinet
+    const grime = g.createLinearGradient(0, 640 * 0.86, 0, 640);
+    grime.addColorStop(0, "rgba(0,0,0,0)");
+    grime.addColorStop(1, "rgba(0,0,0,0.6)");
+    g.fillStyle = grime;
+    g.fillRect(0, 640 * 0.86, 256, 640 * 0.14);
+    return { map: toTexture(c, { srgb: true, wrap: false }), ...rackFrontMaps(c) };
+  }, []);
+  const metal = useBrushedMetal();
   const bodies = useRef();
   const fronts = useRef();
   const leds = useRef();
@@ -202,11 +216,11 @@ function Racks({ lite }) {
     <group>
       <instancedMesh ref={bodies} args={[undefined, undefined, racks.length]}>
         <boxGeometry />
-        <meshStandardMaterial color="#16191e" metalness={0.75} roughness={0.42} envMapIntensity={0.7} />
+        <meshStandardMaterial color="#1a1d23" metalness={0.8} roughness={0.9} roughnessMap={metal.roughnessMap} normalMap={metal.normalMap} normalScale={[0.4, 0.4]} envMapIntensity={0.8} />
       </instancedMesh>
       <instancedMesh ref={fronts} args={[undefined, undefined, racks.length]}>
         <planeGeometry />
-        <meshStandardMaterial map={rackTex} metalness={0.55} roughness={0.5} envMapIntensity={0.6} />
+        <meshStandardMaterial map={front.map} roughnessMap={front.roughnessMap} normalMap={front.normalMap} normalScale={[0.6, 0.6]} metalness={0.6} roughness={1} envMapIntensity={0.7} />
       </instancedMesh>
       <instancedMesh ref={leds} args={[undefined, undefined, ledData.length]}>
         <planeGeometry args={[0.022, 0.012]} />
@@ -218,20 +232,27 @@ function Racks({ lite }) {
 
 /* ================= building shell ================= */
 
-function Box({ p, s, color = "#0d1015", rough = 0.85, metal = 0.2, emissive, ei = 1 }) {
+function Box({ p, s, color = "#0d1015", rough = 0.85, metal = 0.2, emissive, ei = 1, tex }) {
   return (
     <mesh position={p}>
       <boxGeometry args={s} />
       {emissive ? (
         <meshBasicMaterial color={new THREE.Color(emissive).multiplyScalar(ei)} toneMapped={false} />
       ) : (
-        <meshStandardMaterial color={color} roughness={rough} metalness={metal} />
+        <meshStandardMaterial color={tex ? "#454a53" : color} roughness={tex ? 1 : rough} metalness={tex ? 0.05 : metal} {...tex} />
       )}
     </mesh>
   );
 }
 
-function Shell() {
+function Shell({ lite }) {
+  const concrete = useScannedConcrete(lite);
+  // concrete tiled to each wall's size (about 2.5 m per repeat)
+  const c = (u, v) => ({
+    map: tiled(concrete.map, u / 2.5, v / 2.5),
+    roughnessMap: tiled(concrete.roughnessMap, u / 2.5, v / 2.5),
+    normalMap: tiled(concrete.normalMap, u / 2.5, v / 2.5),
+  });
   const aisleLen = 2.5 - ROOM_Z0;
   const roomLen = ROOM_Z0 - ROOM_Z1;
   const strips = [];
@@ -241,8 +262,8 @@ function Shell() {
   return (
     <group>
       {/* aisle walls behind racks and ceiling */}
-      <Box p={[-3.25, AISLE_CEIL / 2, 2.5 - aisleLen / 2]} s={[0.1, AISLE_CEIL, aisleLen]} />
-      <Box p={[3.25, AISLE_CEIL / 2, 2.5 - aisleLen / 2]} s={[0.1, AISLE_CEIL, aisleLen]} />
+      <Box p={[-3.25, AISLE_CEIL / 2, 2.5 - aisleLen / 2]} s={[0.1, AISLE_CEIL, aisleLen]} tex={c(aisleLen, AISLE_CEIL)} />
+      <Box p={[3.25, AISLE_CEIL / 2, 2.5 - aisleLen / 2]} s={[0.1, AISLE_CEIL, aisleLen]} tex={c(aisleLen, AISLE_CEIL)} />
       <Box p={[0, AISLE_CEIL + 0.05, 2.5 - aisleLen / 2]} s={[6.6, 0.1, aisleLen]} color="#0a0c10" />
       {/* hot-aisle containment strips above the racks */}
       <Box p={[-AISLE_HALF - 0.55, RACK_H + 0.04, (AISLE_Z0 + AISLE_Z1) / 2]} s={[1.1, 0.05, AISLE_Z0 - AISLE_Z1]} color="#1c2027" metal={0.6} rough={0.4} />
@@ -253,19 +274,19 @@ function Shell() {
       ))}
 
       {/* entrance wall with door opening */}
-      <Box p={[-2.53, AISLE_CEIL / 2, 2.5]} s={[1.44, AISLE_CEIL, 0.12]} color="#111419" />
-      <Box p={[2.53, AISLE_CEIL / 2, 2.5]} s={[1.44, AISLE_CEIL, 0.12]} color="#111419" />
-      <Box p={[0, 2.85, 2.5]} s={[3.7, 0.7, 0.12]} color="#111419" />
+      <Box p={[-2.53, AISLE_CEIL / 2, 2.5]} s={[1.44, AISLE_CEIL, 0.12]} tex={c(1.44, AISLE_CEIL)} />
+      <Box p={[2.53, AISLE_CEIL / 2, 2.5]} s={[1.44, AISLE_CEIL, 0.12]} tex={c(1.44, AISLE_CEIL)} />
+      <Box p={[0, 2.85, 2.5]} s={[3.7, 0.7, 0.12]} tex={c(3.7, 0.7)} />
       <Box p={[0, 2.5, 2.58]} s={[3.7, 0.03, 0.03]} emissive="#ff6a2b" ei={2} />
 
       {/* wall between aisle and control room */}
-      <Box p={[-4.03, ROOM_CEIL / 2, ROOM_Z0]} s={[4.35, ROOM_CEIL, 0.15]} />
-      <Box p={[4.03, ROOM_CEIL / 2, ROOM_Z0]} s={[4.35, ROOM_CEIL, 0.15]} />
-      <Box p={[0, (AISLE_CEIL + ROOM_CEIL) / 2, ROOM_Z0]} s={[3.7, ROOM_CEIL - AISLE_CEIL + 0.1, 0.15]} />
+      <Box p={[-4.03, ROOM_CEIL / 2, ROOM_Z0]} s={[4.35, ROOM_CEIL, 0.15]} tex={c(4.35, ROOM_CEIL)} />
+      <Box p={[4.03, ROOM_CEIL / 2, ROOM_Z0]} s={[4.35, ROOM_CEIL, 0.15]} tex={c(4.35, ROOM_CEIL)} />
+      <Box p={[0, (AISLE_CEIL + ROOM_CEIL) / 2, ROOM_Z0]} s={[3.7, ROOM_CEIL - AISLE_CEIL + 0.1, 0.15]} tex={c(3.7, 0.6)} />
 
       {/* control room */}
-      <Box p={[-ROOM_HALF, ROOM_CEIL / 2, (ROOM_Z0 + ROOM_Z1) / 2]} s={[0.15, ROOM_CEIL, roomLen]} color="#0f1218" />
-      <Box p={[ROOM_HALF, ROOM_CEIL / 2, (ROOM_Z0 + ROOM_Z1) / 2]} s={[0.15, ROOM_CEIL, roomLen]} color="#0f1218" />
+      <Box p={[-ROOM_HALF, ROOM_CEIL / 2, (ROOM_Z0 + ROOM_Z1) / 2]} s={[0.15, ROOM_CEIL, roomLen]} tex={c(roomLen, ROOM_CEIL)} />
+      <Box p={[ROOM_HALF, ROOM_CEIL / 2, (ROOM_Z0 + ROOM_Z1) / 2]} s={[0.15, ROOM_CEIL, roomLen]} tex={c(roomLen, ROOM_CEIL)} />
       <Box p={[0, ROOM_CEIL + 0.05, (ROOM_Z0 + ROOM_Z1) / 2]} s={[ROOM_HALF * 2, 0.1, roomLen]} color="#0a0c10" />
       {roomStrips.map((z) => (
         <group key={z}>
@@ -282,10 +303,10 @@ function Shell() {
       ))}
 
       {/* window wall */}
-      <Box p={[-4.85, ROOM_CEIL / 2, ROOM_Z1]} s={[2.7, ROOM_CEIL, 0.2]} />
-      <Box p={[4.85, ROOM_CEIL / 2, ROOM_Z1]} s={[2.7, ROOM_CEIL, 0.2]} />
-      <Box p={[0, 0.3, ROOM_Z1]} s={[7, 0.6, 0.2]} />
-      <Box p={[0, 3.45, ROOM_Z1]} s={[7, 0.5, 0.2]} />
+      <Box p={[-4.85, ROOM_CEIL / 2, ROOM_Z1]} s={[2.7, ROOM_CEIL, 0.2]} tex={c(2.7, ROOM_CEIL)} />
+      <Box p={[4.85, ROOM_CEIL / 2, ROOM_Z1]} s={[2.7, ROOM_CEIL, 0.2]} tex={c(2.7, ROOM_CEIL)} />
+      <Box p={[0, 0.3, ROOM_Z1]} s={[7, 0.6, 0.2]} tex={c(7, 0.6)} />
+      <Box p={[0, 3.45, ROOM_Z1]} s={[7, 0.5, 0.2]} tex={c(7, 0.5)} />
       {[-1.75, 0, 1.75].map((x) => (
         <Box key={x} p={[x, 1.9, ROOM_Z1 + 0.02]} s={[0.06, 2.6, 0.08]} color="#050608" metal={0.6} />
       ))}
@@ -344,8 +365,9 @@ function Doors() {
     if (left.current) left.current.position.x = -0.925 - open * 1.75;
     if (right.current) right.current.position.x = 0.925 + open * 1.75;
   });
+  const smudge = useGlassSmudges();
   const glass = (
-    <meshPhysicalMaterial color="#8fb3ff" transparent opacity={0.12} roughness={0.08} metalness={0.2} clearcoat={1} envMapIntensity={1.4} />
+    <meshPhysicalMaterial color="#8fb3ff" transparent opacity={0.14} roughness={1} roughnessMap={smudge} metalness={0.2} clearcoat={1} clearcoatRoughnessMap={smudge} envMapIntensity={1.6} />
   );
   return (
     <group position={[0, 0, 2.62]}>
@@ -675,6 +697,19 @@ function drawSun(g, w, h) {
   g.fillRect(0, 0, w, h);
 }
 
+// window glass in front of the skyline: faint reflections of the room and smudges
+function WindowGlass() {
+  // slightly satin glass: a sharp glare would sparkle over the smudges as the camera moves
+  const smudge = useGlassSmudges(90);
+  return (
+    // set back inside the wall, behind the frame bars (same depth as the bars made them shimmer)
+    <mesh position={[0, 1.9, ROOM_Z1 - 0.05]} renderOrder={6}>
+      <planeGeometry args={[7, 2.6]} />
+      <meshPhysicalMaterial color="#9fb0c8" transparent opacity={0.08} roughness={1} roughnessMap={smudge} metalness={0.2} specularIntensity={0.5} envMapIntensity={1.4} depthWrite={false} />
+    </mesh>
+  );
+}
+
 function Skyline() {
   const sky = useCanvasTexture(2048, 760, drawSunsetSky);
   const city = useCanvasTexture(2048, 760, drawSunsetCity);
@@ -708,7 +743,7 @@ function Skyline() {
       </mesh>
       <mesh position={[0, 0, 0.02]} renderOrder={2}>
         <planeGeometry args={[8.2, 3.05]} />
-        <meshBasicMaterial map={city} transparent depthWrite={false} toneMapped={false} color={new THREE.Color(1.2, 1.2, 1.2)} />
+        <meshBasicMaterial map={city} transparent depthWrite={false} toneMapped={false} color={new THREE.Color(0.8, 0.8, 0.8)} /* below the bloom threshold, so tiny lit windows don't twinkle */ />
       </mesh>
       <pointLight ref={light} position={[0.6, 0, 2.5]} color="#ff7a3a" intensity={45} distance={18} decay={2} />
     </group>
@@ -717,30 +752,79 @@ function Skyline() {
 
 /* ================= floor ================= */
 
+const FLOOR_W = 13.2;
+const FLOOR_FAR = 9;
+const FLOOR_LEN = FLOOR_FAR - ROOM_Z1 + 1;
+
 function Floor({ lite }) {
-  const len = 9 - ROOM_Z1 + 1;
+  // 60 cm raised-floor tiles, scuffed and smudged, so reflections break up like a real floor
+  const tex = useFloorMaps(FLOOR_W, FLOOR_LEN, FLOOR_FAR, lite);
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 9 - len / 2]}>
-      <planeGeometry args={[ROOM_HALF * 2 + 1, len]} />
-      {lite ? (
-        <meshStandardMaterial color="#0b0e13" roughness={0.35} metalness={0.6} />
-      ) : (
-        <MeshReflectorMaterial
-          resolution={512}
-          blur={[400, 120]}
-          mixBlur={1}
-          mixStrength={1.6}
-          mixContrast={1.1}
-          roughness={0.75}
-          depthScale={1.1}
-          minDepthThreshold={0.4}
-          maxDepthThreshold={1.3}
-          color="#0a0d12"
-          metalness={0.55}
-          mirror={0.6}
-        />
-      )}
-    </mesh>
+    <group>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, FLOOR_FAR - FLOOR_LEN / 2]}>
+        <planeGeometry args={[FLOOR_W, FLOOR_LEN]} />
+        {lite ? (
+          <meshStandardMaterial map={tex.map} color="#8f98a6" roughnessMap={tex.roughnessMap} normalMap={tex.normalMap} roughness={0.6} metalness={0.55} envMapIntensity={0.9} />
+        ) : (
+          <MeshReflectorMaterial
+            map={tex.map}
+            roughnessMap={tex.roughnessMap}
+            normalMap={tex.normalMap}
+            normalScale={[0.8, 0.8]}
+            distortionMap={tex.roughnessMap}
+            distortion={0.18}
+            resolution={512}
+            blur={[300, 90]}
+            mixBlur={1.2}
+            mixStrength={2}
+            mixContrast={1.15}
+            roughness={0.6}
+            depthScale={1.1}
+            minDepthThreshold={0.4}
+            maxDepthThreshold={1.3}
+            color="#8f98a6"
+            metalness={0.5}
+            mirror={0.7}
+          />
+        )}
+      </mesh>
+      <PerforatedTiles zFrom={-1.2} zTo={AISLE_Z1} />
+    </group>
+  );
+}
+
+/* ================= atmosphere: beams, dust, mist, contact shadows ================= */
+
+const DESKS = [];
+for (const x of [-3.6, 3.6]) for (const z of [-34, -38, -42, -46, -50]) DESKS.push([x, z, Math.PI / 2]);
+
+// Haze, dust and shadow decals live on layer 1: the main camera sees them, but the
+// floor's reflection camera skips them, which saves rendering them twice.
+function Atmosphere({ lite }) {
+  const group = useRef();
+  const { camera } = useThree();
+  useLayoutEffect(() => {
+    camera.layers.enable(1);
+    group.current?.traverse((o) => o.layers.set(1));
+  });
+  const spots = useMemo(() => {
+    const list = [];
+    let k = 0;
+    for (let z = 1; z > AISLE_Z1; z -= 2.6, k++) {
+      if (lite && k % 2) continue;
+      list.push({ p: [0, AISLE_CEIL - 0.04, z], w: 0.3, h: AISLE_CEIL - 0.05, len: 1.1 });
+    }
+    for (let z = ROOM_Z0 - 2; z > ROOM_Z1 + 1; z -= 3)
+      for (const x of [-2.2, 2.2]) if (!lite || x < 0) list.push({ p: [x, ROOM_CEIL - 0.04, z], w: 1.0, h: ROOM_CEIL - 0.05, len: 0.3 });
+    return list;
+  }, [lite]);
+  return (
+    <group ref={group}>
+      <ContactShadows aisleHalf={AISLE_HALF} aisleZ0={AISLE_Z0 + 0.1} aisleZ1={AISLE_Z1} roomHalf={ROOM_HALF} roomZ0={ROOM_Z0} roomZ1={ROOM_Z1} desks={DESKS} />
+      <LightBeams spots={spots} window={{ center: [0, 1.15, -52.6], dir: [0, 2.3, -6], length: 6.6 }} />
+      <Dust count={lite ? 320 : 950} />
+      <FloorMist layers={lite ? 1 : 2} width={12.4} length={FLOOR_LEN - 2} zCenter={FLOOR_FAR - FLOOR_LEN / 2} />
+    </group>
   );
 }
 
@@ -844,7 +928,7 @@ export default function DataCentre({ onReady }) {
       typeof window !== "undefined" &&
       (Math.min(window.innerWidth, window.innerHeight) < 600 || window.matchMedia("(pointer: coarse)").matches || (navigator.hardwareConcurrency || 8) <= 4)
   );
-  const maxDpr = lite ? 1.5 : 1.75;
+  const dprSteps = useRef(0);
   const [dpr, setDpr] = useState(lite ? 1.25 : 1.5);
   return (
     <Canvas
@@ -854,12 +938,16 @@ export default function DataCentre({ onReady }) {
       style={{ position: "fixed", inset: 0, zIndex: 0 }}
       onCreated={() => setTimeout(() => onReady?.(), 300)}
     >
-      {/* drops the resolution on slow devices and raises it again when there is headroom */}
+      {/* Picks a sharpness once and keeps it. Every change resizes the canvas and its effect
+          buffers, which shows as a flash, so it may only step down (never back up), at most twice,
+          and only when the frame rate is clearly too low. */}
       <PerformanceMonitor
-        onDecline={() => setDpr((d) => Math.max(0.75, +(d - 0.25).toFixed(2)))}
-        onIncline={() => setDpr((d) => Math.min(maxDpr, +(d + 0.25).toFixed(2)))}
-        flipflops={3}
-        onFallback={() => setDpr(1)}
+        bounds={() => [32, 75]}
+        onDecline={() => {
+          if (dprSteps.current >= 2) return;
+          dprSteps.current += 1;
+          setDpr((d) => Math.max(1, +(d - 0.25).toFixed(2)));
+        }}
       />
       <color attach="background" args={["#04060a"]} />
       <fog attach="fog" args={["#04060a", 7, lite ? 26 : 34]} />
@@ -872,13 +960,15 @@ export default function DataCentre({ onReady }) {
       <CameraRig />
       <Suspense fallback={null}>
         <Floor lite={lite} />
-        <Shell />
+        <Shell lite={lite} />
         <Doors />
         <Racks lite={lite} />
         <Trays lite={lite} />
         <ControlRoom projects={profile.projects} />
         <SkillModules />
         <Skyline />
+        <WindowGlass />
+        <Atmosphere lite={lite} />
       </Suspense>
       <EffectComposer multisampling={0} enableNormalPass={false}>
         <Bloom mipmapBlur intensity={lite ? 0.7 : 1.05} luminanceThreshold={0.85} luminanceSmoothing={0.2} />
